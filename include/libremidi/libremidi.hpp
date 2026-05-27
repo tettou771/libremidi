@@ -274,6 +274,11 @@ private:
   #include <libremidi/midi_out.cpp>
   #include <libremidi/observer.cpp>
 
+  #if defined(LIBREMIDI_PIPEWIRE)
+    #include <libremidi/backends/linux/pipewire/instance.cpp>
+    #include <libremidi/backends/linux/pipewire/context.cpp>
+  #endif
+
   #if defined(__EMSCRIPTEN__)
     #include <libremidi/backends/emscripten/midi_access.cpp>
     #include <libremidi/backends/emscripten/midi_in.cpp>
