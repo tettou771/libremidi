@@ -9,8 +9,6 @@ int main()
     try {
         auto in_conf = libremidi::midi1::in_default_configuration();
         auto out_conf = libremidi::midi1::out_default_configuration();
-        libremidi::set_client_name(in_conf, "my app");
-        libremidi::set_client_name(out_conf, "my app");
 
         libremidi::midi_in midi_in{
             {

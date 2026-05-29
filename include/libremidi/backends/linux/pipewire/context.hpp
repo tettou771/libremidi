@@ -367,11 +367,9 @@ public:
 
   void unsubscribe(std::uint64_t id) noexcept
   {
-    // On loop thread to serialize with dispatch.
-    invoke_async([this, id, w = weak_from_this()] {
-      auto self = w.lock();
-      if (!self)
-        return;
+    // Synchronous so a caller dropping its subscription can safely
+    // destroy state captured by the subscriber lambda.
+    invoke_sync([this, id] {
       remove_subscriber(m_subs_state, id);
       remove_subscriber(m_subs_node_added, id);
       remove_subscriber(m_subs_node_removed, id);
@@ -598,6 +596,24 @@ private:
         return false;
     }
 
+    // Borrowed thread loop is already running — the worker iterates
+    // listener lists we are about to mutate, so take the lock.
+    const bool need_lock
+        = (m_cfg.kind == loop_kind::thread) && m_thread_loop && !m_owns_loop;
+    if (need_lock)
+      pw.thread_loop_lock(m_thread_loop);
+    struct unlock_guard
+    {
+      const api& pw;
+      pw_thread_loop* tl;
+      bool active;
+      ~unlock_guard()
+      {
+        if (active)
+          pw.thread_loop_unlock(tl);
+      }
+    } guard{pw, m_thread_loop, need_lock};
+
     install_core_listener();
 
     m_registry = pw_core_get_registry(m_core, PW_VERSION_REGISTRY, 0);
@@ -820,7 +836,7 @@ private:
       }
       auto remaining_ms
           = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
-      const int iter_ms = static_cast<int>(remaining_ms < 50 ? remaining_ms : 50);
+      const int iter_ms = static_cast<int>(remaining_ms < 8 ? remaining_ms : 8);
       int r = ::pw_loop_iterate(m_loop, iter_ms);
       if (r < 0)
       {
@@ -883,13 +899,6 @@ private:
 
   void register_node(std::uint32_t id, const spa_dict* props) noexcept
   {
-    {
-      const char* nname = props ? spa_dict_lookup(props, PW_KEY_NODE_NAME) : nullptr;
-      const char* nclass = props ? spa_dict_lookup(props, PW_KEY_MEDIA_CLASS) : nullptr;
-      std::fprintf(
-          stderr, "[libremidi-pw] register_node id=%u name=%s class=%s\n",
-          id, nname ? nname : "(unset)", nclass ? nclass : "(unset)");
-    }
     auto* proxy = reinterpret_cast<pw_proxy*>(
         pw_registry_bind(m_registry, id, PW_TYPE_INTERFACE_Node, PW_VERSION_NODE, 0));
     if (!proxy)
@@ -1000,15 +1009,10 @@ private:
 
   void register_default_metadata(std::uint32_t id) noexcept
   {
-    std::fprintf(
-        stderr, "[libremidi-pw] binding 'default' metadata id=%u\n", id);
     auto* proxy = reinterpret_cast<pw_proxy*>(pw_registry_bind(
         m_registry, id, PW_TYPE_INTERFACE_Metadata, PW_VERSION_METADATA, 0));
     if (!proxy)
-    {
-      std::fprintf(stderr, "[libremidi-pw] metadata bind failed\n");
       return;
-    }
     if (m_default_metadata_proxy)
     {
       auto& pw = load();
@@ -1036,9 +1040,6 @@ private:
       return 0;
     auto* self = static_cast<context*>(data);
     const std::string parsed = parse_default_target_json(value);
-    std::fprintf(
-        stderr, "[libremidi-pw] default-metadata key=%s value=%s parsed=%s\n",
-        key, value ? value : "(null)", parsed.c_str());
     std::lock_guard lock{self->m_graph_mtx};
     // `default.audio.*` (currently-routed) is what we want;
     // `default.configured.audio.*` (sticky user choice) is ignored.
